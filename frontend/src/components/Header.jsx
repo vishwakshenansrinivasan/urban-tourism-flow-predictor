@@ -7,13 +7,17 @@ import {
   Map,
   BarChart2,
   Grid,
+  Radio,
+  History,
+  Sparkles
 } from 'lucide-react';
 
 export default function Header({
   summary,
   avgScore: dynamicAvgScore,
   bottleneck: dynamicBottleneck,
-  selectedHour = 1,
+  selectedHour = 0,
+  onResetToLive,
   currentView = 'map',
   onSelectView,
   onOpenBenchmarks,
@@ -30,6 +34,10 @@ export default function Header({
     return 'risk-critical';
   };
 
+  const isPast = selectedHour < 0;
+  const isNow = selectedHour === 0;
+  const isFuture = selectedHour > 0;
+
   const views = [
     { id: 'map',      label: 'Live Flow Map',  icon: Map },
     { id: 'accuracy', label: 'Model Accuracy', icon: BarChart2 },
@@ -38,7 +46,7 @@ export default function Header({
 
   return (
     <header className="bg-white border-b border-slate-200 px-4 lg:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 z-30 shrink-0">
-      {/* Brand */}
+      {/* Brand & Temporal Mode Pill */}
       <div className="flex items-center space-x-3">
         <div className="w-8 h-8 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-600 shadow-xs">
           <Activity className="w-4 h-4" />
@@ -51,9 +59,27 @@ export default function Header({
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-100 font-mono">
               CHENNAI · PULSE
             </span>
+
+            {/* Current Temporal Mode Badge */}
+            {isNow ? (
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold font-mono">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                NOWCAST (LIVE)
+              </span>
+            ) : isPast ? (
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold font-mono">
+                <History className="w-3 h-3" />
+                HINDCAST ({selectedHour}h)
+              </span>
+            ) : (
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold font-mono">
+                <Sparkles className="w-3 h-3" />
+                FORECAST (+{selectedHour}h)
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-slate-500 hidden sm:block font-normal">
-            CMRL Metro · Suburban Rail · Tourism Spatio-Temporal Forecaster
+            CMRL Metro · Suburban Rail · Past Replay · Real-Time Nowcast · 48h Forecaster
           </p>
         </div>
       </div>
@@ -82,8 +108,10 @@ export default function Header({
         <div className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-medium transition-all ${getScoreStyle(avgScore)}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-current opacity-80" />
           <span>Avg: <strong>{avgScore}</strong>/100</span>
-          {selectedHour > 1 && (
-            <span className="text-[10px] px-1 py-0.2 rounded bg-black/5 font-mono opacity-80">+{selectedHour}h</span>
+          {!isNow && (
+            <span className="text-[10px] px-1 py-0.2 rounded bg-black/5 font-mono opacity-80">
+              {selectedHour < 0 ? `${selectedHour}h` : `+${selectedHour}h`}
+            </span>
           )}
         </div>
 
@@ -92,9 +120,21 @@ export default function Header({
           <div className="hidden xl:flex items-center gap-1.5 px-3 py-1 rounded-lg risk-critical text-xs font-medium transition-all">
             <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate max-w-[140px]">
-              Peak: <strong>{bottleneck.node_name.split('&')[0]}</strong> ({Math.round(bottleneck.congestion_score ?? 0)})
+              Peak: <strong>{bottleneck.node_name.split('&')[0]}</strong> ({Math.round(bottleneck.congestion_score ?? bottleneck.score ?? 0)})
             </span>
           </div>
+        )}
+
+        {/* Snap to Live button if in past/future */}
+        {!isNow && onResetToLive && (
+          <button
+            onClick={onResetToLive}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 text-xs font-semibold transition cursor-pointer shadow-xs"
+            title="Snap to Live Real-Time Telemetry"
+          >
+            <Radio className="w-3 h-3" />
+            <span>Snap Live</span>
+          </button>
         )}
 
         {/* R² Badge */}

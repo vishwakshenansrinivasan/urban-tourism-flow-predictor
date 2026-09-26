@@ -5,7 +5,10 @@ import {
   Users,
   ArrowUpRight,
   Search,
-  Layers
+  Layers,
+  History,
+  Radio,
+  Sparkles
 } from 'lucide-react';
 
 const CATEGORIES = [
@@ -29,13 +32,37 @@ const CATEGORY_ICONS = {
 
 export default function NodeMatrixView({
   nodes = [],
+  nodeTimelines = {},
   nodeForecasts = {},
-  selectedHour = 1,
+  selectedHour = 0,
   onSelectNodeAndSwitchToMap
 }) {
   const [filterCategory, setFilterCategory] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState('congestion');
+
+  const isPast = selectedHour < 0;
+  const isNow = selectedHour === 0;
+  const isFuture = selectedHour > 0;
+
+  const getNodePoint = (node) => {
+    const timelineList = nodeTimelines[node.id] || [];
+    const fcList = nodeForecasts[node.id] || [];
+    let pt = timelineList.find((p) => p.hour_offset === selectedHour);
+    if (!pt) {
+      if (selectedHour > 0) {
+        pt = fcList.find((f) => f.horizon_hour === selectedHour) || fcList[0];
+      } else {
+        pt = {
+          congestion_score: node.current_status?.congestion_score ?? 50,
+          risk_level: node.current_status?.risk_level ?? 'MODERATE',
+          foot_traffic: node.current_status?.foot_traffic ?? Math.round(node.capacity_baseline * 0.5),
+          error_delta: 0
+        };
+      }
+    }
+    return pt;
+  };
 
   const filteredNodes = nodes
     .filter((n) => {
@@ -48,10 +75,10 @@ export default function NodeMatrixView({
       return true;
     })
     .sort((a, b) => {
-      const fcA = (nodeForecasts[a.id] || []).find((f) => f.horizon_hour === selectedHour) || (nodeForecasts[a.id] || [])[0];
-      const fcB = (nodeForecasts[b.id] || []).find((f) => f.horizon_hour === selectedHour) || (nodeForecasts[b.id] || [])[0];
-      const scoreA = fcA ? fcA.predicted_congestion : (a.current_status?.congestion_score ?? 50);
-      const scoreB = fcB ? fcB.predicted_congestion : (b.current_status?.congestion_score ?? 50);
+      const ptA = getNodePoint(a);
+      const ptB = getNodePoint(b);
+      const scoreA = ptA ? (ptA.congestion_score ?? ptA.predicted_congestion ?? 50) : 50;
+      const scoreB = ptB ? (ptB.congestion_score ?? ptB.predicted_congestion ?? 50) : 50;
       if (sortBy === 'congestion') return scoreB - scoreA;
       if (sortBy === 'capacity')   return b.capacity_baseline - a.capacity_baseline;
       return a.name.localeCompare(b.name);
@@ -70,17 +97,37 @@ export default function NodeMatrixView({
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200">
         <div>
-          <p className="text-[11px] font-semibold tracking-wider text-indigo-600 uppercase mb-1 font-mono">
-            Spatio-Temporal Intelligence
-          </p>
+          <div className="flex items-center gap-2 mb-1">
+            <p className="text-[11px] font-semibold tracking-wider text-indigo-600 uppercase font-mono">
+              Spatio-Temporal Intelligence
+            </p>
+            {isPast ? (
+              <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold font-mono">
+                HINDCAST ({selectedHour}h)
+              </span>
+            ) : isNow ? (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold font-mono flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                NOWCAST (LIVE)
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold font-mono">
+                FORECAST (+{selectedHour}h)
+              </span>
+            )}
+          </div>
           <h1 className="text-2xl lg:text-3xl font-bold text-slate-900 flex items-center gap-3">
             Chennai Hub Network
             <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-mono font-semibold border border-indigo-100">
-              {nodes.length} Active
+              {nodes.length} Active Hubs
             </span>
           </h1>
           <p className="text-xs text-slate-500 mt-1 font-normal">
-            Real-time telemetry · 48-hour forward congestion projections · Capacity baselines
+            {isPast
+              ? 'Auditing historical ground truth vs model backcast error residuals'
+              : isNow
+              ? 'Real-time telemetry feeds · Sensor fusion estimates · Current capacity baselines'
+              : 'Forward XGBoost congestion projections · Schedule demand · Surge mitigations'}
           </p>
         </div>
 
@@ -133,12 +180,12 @@ export default function NodeMatrixView({
       {/* Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {filteredNodes.map((node) => {
-          const fcList = nodeForecasts[node.id] || [];
-          const fcPoint = fcList.find((f) => f.horizon_hour === selectedHour) || fcList[0];
-          const score = fcPoint ? fcPoint.predicted_congestion : (node.current_status?.congestion_score ?? 50);
-          const footTraffic = node.current_status?.foot_traffic || Math.round((node.capacity_baseline * score) / 100);
+          const pt = getNodePoint(node);
+          const score = pt ? Math.round(pt.congestion_score ?? pt.predicted_congestion ?? 50) : 50;
+          const footTraffic = pt ? (pt.foot_traffic ?? Math.round((node.capacity_baseline * score) / 100)) : Math.round((node.capacity_baseline * score) / 100);
           const risk = getRiskMeta(score);
           const emoji = CATEGORY_ICONS[node.category] || '📍';
+          const errorDelta = pt?.error_delta;
 
           return (
             <div
@@ -173,7 +220,9 @@ export default function NodeMatrixView({
                 {/* Congestion bar */}
                 <div>
                   <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1 font-mono">
-                    <span>Predicted Flow</span>
+                    <span>
+                      {isPast ? 'Historical Observed Flow' : isNow ? 'Live Real-Time Flow' : 'Predicted Congestion'}
+                    </span>
                     <span className="font-semibold text-slate-800">{score}/100</span>
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
@@ -188,8 +237,12 @@ export default function NodeMatrixView({
               {/* Metrics Row */}
               <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-100 text-center">
                 <div>
-                  <span className="text-[10px] text-slate-400 block font-mono uppercase">Score</span>
-                  <strong className="text-slate-900 text-sm font-semibold">{score}</strong>
+                  <span className="text-[10px] text-slate-400 block font-mono uppercase">
+                    {isPast ? 'Residual' : 'Score'}
+                  </span>
+                  <strong className={`text-sm font-semibold ${isPast && errorDelta != null ? (Math.abs(errorDelta) >= 4 ? 'text-orange-600' : 'text-emerald-600') : 'text-slate-900'}`}>
+                    {isPast && errorDelta != null ? `${errorDelta > 0 ? '+' : ''}${errorDelta} pts` : score}
+                  </strong>
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block font-mono uppercase">Traffic</span>

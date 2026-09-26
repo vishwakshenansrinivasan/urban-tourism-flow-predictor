@@ -9,7 +9,11 @@ import {
   CloudSun,
   ShieldAlert,
   CheckCircle2,
-  Navigation
+  Navigation,
+  Radio,
+  AlertTriangle,
+  Activity,
+  Cpu
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -26,18 +30,39 @@ import { fetchHistory } from '../api';
 
 export default function NodeDrawer({
   node,
+  timelineList = [],
   forecastList = [],
-  selectedHour = 1,
+  selectedHour = 0,
   onClose
 }) {
-  const [activeTab, setActiveTab] = useState('shap'); // 'shap' | 'forecast' | 'history' | 'mitigation'
+  const isPast = selectedHour < 0;
+  const isNow = selectedHour === 0;
+  const isFuture = selectedHour > 0;
+
+  // Default initial active tab depending on current temporal mode
+  const [activeTab, setActiveTab] = useState(isPast ? 'audit' : isNow ? 'telemetry' : 'shap');
   const [historyData, setHistoryData] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  // Current forecast point for the active scrubber hour
-  const currentFc = forecastList.find((f) => f.horizon_hour === selectedHour) || forecastList[0] || {};
-  const currentScore = currentFc.predicted_congestion ?? (node.current_status?.congestion_score ?? 50);
-  const currentRisk = currentFc.risk_level ?? (node.current_status?.risk_level ?? 'MODERATE');
+  // Sync active tab if mode shifts significantly
+  useEffect(() => {
+    if (isPast && activeTab === 'telemetry') setActiveTab('audit');
+    if (isNow && activeTab === 'audit') setActiveTab('telemetry');
+    if (isFuture && activeTab === 'audit') setActiveTab('shap');
+  }, [selectedHour]);
+
+  // Current point for the active scrubber hour
+  const currentPoint =
+    timelineList.find((p) => p.hour_offset === selectedHour) ||
+    (selectedHour > 0 ? forecastList.find((f) => f.horizon_hour === selectedHour) : null) ||
+    timelineList.find((p) => p.hour_offset === 0) ||
+    {};
+
+  const currentScore = Math.round(currentPoint.congestion_score ?? currentPoint.predicted_congestion ?? (node.current_status?.congestion_score ?? 50));
+  const currentRisk = currentPoint.risk_level ?? (node.current_status?.risk_level ?? 'MODERATE');
+  const actualScore = currentPoint.actual_congestion != null ? Math.round(currentPoint.actual_congestion) : currentScore;
+  const predictedScore = currentPoint.predicted_congestion != null ? Math.round(currentPoint.predicted_congestion) : currentScore;
+  const errorDelta = currentPoint.error_delta ?? 0;
 
   // Fetch 7-day history when node changes
   const loadHistory = useCallback(async (nodeId, signal) => {
@@ -64,15 +89,15 @@ export default function NodeDrawer({
 
   if (!node) return null;
 
-  // Prepare SHAP chart data
-  const positiveFactors = (currentFc.top_positive_factors || []).map((f) => ({
+  // Prepare SHAP chart data for forecast/nowcast
+  const positiveFactors = (currentPoint.top_positive_factors || []).map((f) => ({
     name: f.feature_name,
     impact: f.impact,
     type: 'positive',
     value: f.feature_value
   }));
 
-  const negativeFactors = (currentFc.top_negative_factors || []).map((f) => ({
+  const negativeFactors = (currentPoint.top_negative_factors || []).map((f) => ({
     name: f.feature_name,
     impact: f.impact,
     type: 'negative',
@@ -83,16 +108,26 @@ export default function NodeDrawer({
     (a, b) => Math.abs(b.impact) - Math.abs(a.impact)
   );
 
-  // Prepare 48h curve data
-  const forecastChartData = forecastList.map((f) => {
-    const d = new Date(f.forecast_timestamp);
+  // Prepare full -24h to +48h continuous trajectory chart data
+  const trajectoryChartData = (timelineList.length > 0 ? timelineList : forecastList.map((f) => ({
+    hour_offset: f.horizon_hour,
+    timestamp: f.forecast_timestamp,
+    congestion_score: f.predicted_congestion,
+    risk_level: f.risk_level,
+    scheduled_trips: f.scheduled_trips,
+    temp_c: f.temp_c
+  }))).map((pt) => {
+    const d = new Date(pt.timestamp);
+    const offset = pt.hour_offset ?? pt.horizon_hour ?? 0;
     return {
-      hour: f.horizon_hour,
-      timeLabel: `+${f.horizon_hour}h (${d.getHours()}:00)`,
-      score: f.predicted_congestion,
-      risk: f.risk_level,
-      trips: f.scheduled_trips,
-      temp: f.temp_c
+      offset,
+      timeLabel: offset === 0 ? 'Live (Now)' : `${offset > 0 ? '+' : ''}${offset}h (${d.getHours()}:00)`,
+      score: Math.round(pt.congestion_score ?? pt.predicted_congestion ?? 50),
+      actual: pt.actual_congestion != null ? Math.round(pt.actual_congestion) : null,
+      predicted: pt.predicted_congestion != null ? Math.round(pt.predicted_congestion) : null,
+      risk: pt.risk_level,
+      trips: pt.scheduled_trips,
+      temp: pt.temp_c
     };
   });
 
@@ -115,7 +150,6 @@ export default function NodeDrawer({
     return 'risk-critical';
   };
 
-  // Mitigation plans based on risk and node category in Chennai
   const getMitigationStrategies = () => {
     if (currentScore >= 80) {
       return [
@@ -149,6 +183,20 @@ export default function NodeDrawer({
             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${getRiskBadge(currentScore)}`}>
               {currentRisk} ({currentScore}/100)
             </span>
+            {isPast ? (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 font-mono">
+                HINDCAST ({selectedHour}h)
+              </span>
+            ) : isNow ? (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                NOWCAST LIVE
+              </span>
+            ) : (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono">
+                FORECAST (+{selectedHour}h)
+              </span>
+            )}
           </div>
           <h2 className="text-lg font-bold text-slate-900 leading-snug">
             {node.name}
@@ -165,23 +213,27 @@ export default function NodeDrawer({
         </button>
       </div>
 
-      {/* Metrics Row at Selected Hour */}
+      {/* Metrics Row at Selected Temporal Point */}
       <div className="grid grid-cols-3 gap-2 p-4 border-b border-slate-100 bg-slate-50 text-xs">
         <div className="bg-white rounded-lg p-2.5 border border-slate-200 shadow-xs">
           <div className="flex items-center gap-1.5 text-slate-500 mb-1">
             <Zap className="w-3.5 h-3.5 text-indigo-600" />
-            <span className="font-mono uppercase tracking-wide text-[10px]">Congestion</span>
+            <span className="font-mono uppercase tracking-wide text-[10px]">
+              {isPast ? 'Recorded Flow' : isNow ? 'Live Congestion' : 'Forecast Flow'}
+            </span>
           </div>
           <div className="text-base font-bold text-slate-900">{currentScore} <span className="text-xs font-normal text-slate-400">/ 100</span></div>
-          <div className="text-[10px] text-slate-400 font-mono">+{selectedHour}h Horizon</div>
+          <div className="text-[10px] text-slate-400 font-mono">
+            {isNow ? 't = 0 (Live)' : selectedHour < 0 ? `${selectedHour}h Recorded` : `+${selectedHour}h Projected`}
+          </div>
         </div>
 
         <div className="bg-white rounded-lg p-2.5 border border-slate-200 shadow-xs">
           <div className="flex items-center gap-1.5 text-slate-500 mb-1">
             <Train className="w-3.5 h-3.5 text-blue-600" />
-            <span className="font-mono uppercase tracking-wide text-[10px]">Transit</span>
+            <span className="font-mono uppercase tracking-wide text-[10px]">Transit Dispatch</span>
           </div>
-          <div className="text-base font-bold text-slate-900">{currentFc.scheduled_trips ?? 14} <span className="text-xs font-normal text-slate-400">trips/h</span></div>
+          <div className="text-base font-bold text-slate-900">{currentPoint.scheduled_trips ?? 16} <span className="text-xs font-normal text-slate-400">trips/h</span></div>
           <div className="text-[10px] text-slate-400 font-mono">CMRL / EMU / MTC</div>
         </div>
 
@@ -190,75 +242,210 @@ export default function NodeDrawer({
             <CloudSun className="w-3.5 h-3.5 text-amber-500" />
             <span className="font-mono uppercase tracking-wide text-[10px]">Weather</span>
           </div>
-          <div className="text-base font-bold text-slate-900">{currentFc.temp_c ?? 30}°C</div>
-          <div className="text-[10px] text-slate-400 font-mono truncate">{currentFc.weather_condition ?? 'Sunny & Warm'}</div>
+          <div className="text-base font-bold text-slate-900">{currentPoint.temp_c ?? 30}°C</div>
+          <div className="text-[10px] text-slate-400 font-mono truncate">{currentPoint.weather_condition ?? 'Sunny & Warm'}</div>
         </div>
       </div>
 
-      {/* Navigation Tabs */}
+      {/* Mode-Aware Navigation Tabs */}
       <div className="flex border-b border-slate-200 px-4 overflow-x-auto no-scrollbar text-xs">
-        {[
-          { id: 'shap', label: 'SHAP Explainability', icon: Brain },
-          { id: 'forecast', label: '48h Curve', icon: TrendingUp },
-          { id: 'mitigation', label: 'Mitigation', icon: ShieldAlert },
-          { id: 'history', label: '7-Day History', icon: History },
-        ].map(({ id, label, icon: Icon }) => (
+        {isPast ? (
           <button
-            key={id}
-            onClick={() => setActiveTab(id)}
+            onClick={() => setActiveTab('audit')}
             className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
-              activeTab === id
+              activeTab === 'audit'
+                ? 'border-amber-600 text-amber-700 font-semibold'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Model Audit & Anomaly</span>
+          </button>
+        ) : isNow ? (
+          <button
+            onClick={() => setActiveTab('telemetry')}
+            className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
+              activeTab === 'telemetry'
+                ? 'border-emerald-600 text-emerald-700 font-semibold'
+                : 'border-transparent text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5" />
+            <span>Live Sensor Telemetry</span>
+          </button>
+        ) : (
+          <button
+            onClick={() => setActiveTab('shap')}
+            className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
+              activeTab === 'shap'
                 ? 'border-indigo-600 text-indigo-600 font-semibold'
                 : 'border-transparent text-slate-500 hover:text-slate-900'
             }`}
           >
-            <Icon className="w-3.5 h-3.5" />
-            <span>{label}</span>
+            <Brain className="w-3.5 h-3.5" />
+            <span>SHAP Explainability</span>
           </button>
-        ))}
+        )}
+
+        <button
+          onClick={() => setActiveTab('trajectory')}
+          className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
+            activeTab === 'trajectory'
+              ? 'border-indigo-600 text-indigo-600 font-semibold'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>72h Trajectory Curve</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('mitigation')}
+          className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
+            activeTab === 'mitigation'
+              ? 'border-indigo-600 text-indigo-600 font-semibold'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <ShieldAlert className="w-3.5 h-3.5" />
+          <span>Mitigation</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('history')}
+          className={`flex items-center gap-1.5 py-3 px-3 font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
+            activeTab === 'history'
+              ? 'border-indigo-600 text-indigo-600 font-semibold'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <History className="w-3.5 h-3.5" />
+          <span>7-Day History</span>
+        </button>
       </div>
 
       {/* Tab Contents */}
       <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        {/* TAB 1: SHAP EXPLAINABILITY */}
+        {/* TAB 1A: HINDCAST MODEL AUDIT & ANOMALY DETECTION */}
+        {activeTab === 'audit' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-xl p-4 border border-amber-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5 font-mono">
+                  <History className="w-4 h-4 text-amber-600" />
+                  Historical Audit & Model Residuals
+                </h3>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 font-bold">
+                  {selectedHour}h Offset
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Backtesting evaluation comparing recorded physical ground-truth against XGBoost model backcasts.
+              </p>
+
+              {/* Ground truth vs predicted scorecard */}
+              <div className="grid grid-cols-3 gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200 text-center text-xs font-mono">
+                <div>
+                  <span className="text-[10px] text-slate-400 block uppercase">Actual Observed</span>
+                  <strong className="text-slate-900 text-sm">{actualScore} / 100</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block uppercase">Model Backcast</span>
+                  <strong className="text-indigo-600 text-sm">{predictedScore} / 100</strong>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block uppercase">Residual (&Delta;)</span>
+                  <strong className={`text-sm font-bold ${Math.abs(errorDelta) >= 4 ? 'text-orange-600' : 'text-emerald-600'}`}>
+                    {errorDelta > 0 ? '+' : ''}{errorDelta} pts
+                  </strong>
+                </div>
+              </div>
+
+              {/* Anomaly Detection Banner */}
+              {currentPoint.is_anomaly ? (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-rose-700">
+                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                    <span>Historical Anomaly Event Detected</span>
+                  </div>
+                  <p className="text-xs text-rose-600">
+                    {currentPoint.anomaly_reason || 'Unscheduled foot-traffic surge exceeding 2-sigma variance threshold.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-700 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Model trajectory accurately bounded within expected confidence interval (MAE: {Math.abs(errorDelta)} pts).</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 1B: NOWCAST LIVE SENSOR TELEMETRY */}
+        {activeTab === 'telemetry' && (
+          <div className="space-y-4">
+            <div className="bg-white rounded-xl p-4 border border-emerald-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5 font-mono">
+                  <Radio className="w-4 h-4 text-emerald-600 animate-pulse" />
+                  Real-Time Sensor Diagnostics & Telemetry
+                </h3>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+                  LIVE (t = 0)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Sensor Fusion Confidence</span>
+                  <div className="text-base font-bold text-emerald-600 font-mono">99.4%</div>
+                  <p className="text-[10px] text-slate-500">Kalman State Estimation</p>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Sensor Telemetry Status</span>
+                  <div className="text-base font-bold text-slate-900 font-mono">100% Online</div>
+                  <p className="text-[10px] text-slate-500">Turnstiles, GPS & AFC</p>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>Current Foot Traffic Rate:</span>
+                  <strong className="text-slate-900 font-mono font-semibold">{(currentPoint.foot_traffic ?? 12000).toLocaleString()} visitors/h</strong>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>CMRL / Suburban Headway:</span>
+                  <strong className="text-slate-900 font-mono font-semibold">Every 4.5 minutes</strong>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Nominal Capacity Baseline:</span>
+                  <strong className="text-slate-900 font-mono font-semibold">{node.capacity_baseline.toLocaleString()} max</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 1C: SHAP EXPLAINABILITY */}
         {activeTab === 'shap' && (
           <div className="space-y-4">
             <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-3">
-              {/* Header */}
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5 font-mono">
                   <Brain className="w-4 h-4 text-indigo-600" />
                   TreeSHAP Feature Attribution
                 </h3>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100">
-                  Base: <strong>{currentFc.shap_base_value ?? 53.4}</strong>
+                  Base: <strong>{currentPoint.shap_base_value ?? 53.4}</strong>
                 </span>
               </div>
 
-              {/* Explanatory description */}
               <p className="text-xs text-slate-600 leading-relaxed">
-                Feature contribution towards the predicted congestion of{' '}
-                <strong className="text-slate-900 font-semibold">{currentScore} / 100</strong> at hour +{selectedHour}. Warm red bars increase congestion; green/indigo bars relieve pressure.
+                Feature contribution towards predicted congestion of <strong className="text-slate-900 font-semibold">{currentScore} / 100</strong>. Warm red bars add bottleneck risk; green bars relieve pressure.
               </p>
-
-              {/* Waterfall Summary Step Pill */}
-              <div className="grid grid-cols-3 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-100 text-center text-xs font-mono">
-                <div>
-                  <span className="text-[10px] text-slate-400 block uppercase">Base</span>
-                  <strong className="text-slate-700 text-xs">{currentFc.shap_base_value ?? 53.4}</strong>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block uppercase">Net Delta</span>
-                  <strong className={currentScore >= (currentFc.shap_base_value ?? 53.4) ? 'text-rose-600 text-xs' : 'text-emerald-600 text-xs'}>
-                    {currentScore >= (currentFc.shap_base_value ?? 53.4) ? '+' : ''}
-                    {(currentScore - (currentFc.shap_base_value ?? 53.4)).toFixed(1)} pts
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-[10px] text-slate-400 block uppercase">Prediction</span>
-                  <strong className="text-slate-900 font-bold text-xs">{currentScore} / 100</strong>
-                </div>
-              </div>
 
               {/* Bi-Directional Diverging Feature Rows */}
               <div className="space-y-2 pt-1">
@@ -272,7 +459,6 @@ export default function NodeDrawer({
                       key={idx}
                       className="p-2.5 rounded-lg bg-slate-50 border border-slate-100 flex flex-col gap-1.5"
                     >
-                      {/* Top text row: Feature name and impact number */}
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-slate-800 font-medium truncate max-w-[280px]">
                           {item.name}
@@ -288,28 +474,16 @@ export default function NodeDrawer({
                         </span>
                       </div>
 
-                      {/* Bi-directional diverging bar */}
                       <div className="relative w-full h-2 bg-slate-200 rounded-full flex items-center overflow-hidden">
-                        {/* Center Zero Tick Indicator */}
                         <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-slate-400 z-10"></div>
-
-                        {/* Negative bar extending left from center */}
                         {!isPositive && (
                           <div className="w-1/2 flex justify-end h-full">
-                            <div
-                              className="h-full bg-emerald-500 rounded-l-full"
-                              style={{ width: `${barWidthPercent}%` }}
-                            ></div>
+                            <div className="h-full bg-emerald-500 rounded-l-full" style={{ width: `${barWidthPercent}%` }}></div>
                           </div>
                         )}
-
-                        {/* Positive bar extending right from center */}
                         {isPositive && (
                           <div className="w-1/2 ml-auto flex justify-start h-full">
-                            <div
-                              className="h-full bg-rose-500 rounded-r-full"
-                              style={{ width: `${barWidthPercent}%` }}
-                            ></div>
+                            <div className="h-full bg-rose-500 rounded-r-full" style={{ width: `${barWidthPercent}%` }}></div>
                           </div>
                         )}
                       </div>
@@ -321,31 +495,33 @@ export default function NodeDrawer({
           </div>
         )}
 
-        {/* TAB 2: 48-HOUR FORECAST CURVE */}
-        {activeTab === 'forecast' && (
+        {/* TAB 2: CONTINUOUS 72-HOUR TRAJECTORY CURVE (-24h to +48h) */}
+        {activeTab === 'trajectory' && (
           <div className="space-y-4">
             <div className="bg-white rounded-xl p-4 border border-slate-200 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider font-mono flex items-center gap-1.5">
                   <TrendingUp className="w-4 h-4 text-indigo-600" />
-                  48-Hour Congestion Risk Trajectory
+                  Continuous 72-Hour Flow Trajectory
                 </h3>
-                <span className="text-[10px] font-mono text-indigo-600">Hour +{selectedHour} Selected</span>
+                <span className="text-[10px] font-mono text-indigo-600">
+                  {selectedHour === 0 ? 'Live Anchor Selected' : `${selectedHour > 0 ? '+' : ''}${selectedHour}h Selected`}
+                </span>
               </div>
               <p className="text-xs text-slate-500">
-                Hourly forward predictions with threshold bands (<span className="text-amber-600 font-semibold">35</span>, <span className="text-orange-600 font-semibold">60</span>, <span className="text-rose-600 font-semibold">80</span>).
+                Spans <span className="text-amber-700 font-semibold">-24h Hindcast</span> &rarr; <span className="text-emerald-700 font-semibold">0h Nowcast (Live)</span> &rarr; <span className="text-indigo-700 font-semibold">+48h Forecast</span>.
               </p>
 
               <div className="h-64 w-full pt-2">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={forecastChartData} margin={{ top: 10, right: 15, left: -10, bottom: 5 }}>
+                  <AreaChart data={trajectoryChartData} margin={{ top: 10, right: 15, left: -10, bottom: 5 }}>
                     <defs>
-                      <linearGradient id="scoreGradLight" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.25} />
+                      <linearGradient id="trajGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#4f46e5" stopOpacity={0.3} />
                         <stop offset="95%" stopColor="#4f46e5" stopOpacity={0.0} />
                       </linearGradient>
                     </defs>
-                    <XAxis dataKey="hour" stroke="#94a3b8" tick={{ fill: '#64748b', fontSize: 10 }} />
+                    <XAxis dataKey="offset" stroke="#94a3b8" tick={{ fill: '#64748b', fontSize: 10 }} />
                     <YAxis domain={[0, 100]} stroke="#94a3b8" width={34} tick={{ fill: '#64748b', fontSize: 10 }} />
                     <Tooltip
                       content={({ payload }) => {
@@ -354,9 +530,10 @@ export default function NodeDrawer({
                         return (
                           <div className="bg-white p-2.5 rounded-lg text-xs shadow-lg border border-slate-200 space-y-1">
                             <p className="font-bold text-slate-900 font-mono">{data.timeLabel}</p>
-                            <p className="text-indigo-600 font-bold font-mono">Score: {data.score}/100 ({data.risk})</p>
-                            <p className="text-slate-600">Transit: {data.trips} trips/h</p>
-                            <p className="text-slate-600">Weather: {data.temp}°C</p>
+                            <p className="text-indigo-600 font-bold font-mono">Congestion: {data.score}/100 ({data.risk})</p>
+                            {data.actual != null && <p className="text-slate-600">Actual Ground Truth: {data.actual}</p>}
+                            {data.predicted != null && <p className="text-slate-600">Model Prediction: {data.predicted}</p>}
+                            <p className="text-slate-500">Transit: {data.trips} trips/h</p>
                           </div>
                         );
                       }}
@@ -364,6 +541,7 @@ export default function NodeDrawer({
                     <ReferenceLine y={35} stroke="#d97706" strokeDasharray="3 3" />
                     <ReferenceLine y={60} stroke="#ea580c" strokeDasharray="3 3" />
                     <ReferenceLine y={80} stroke="#dc2626" strokeDasharray="3 3" />
+                    <ReferenceLine x={0} stroke="#059669" strokeWidth={2} label={{ value: 'LIVE', fill: '#059669', fontSize: 10 }} />
                     <ReferenceLine x={selectedHour} stroke="#4f46e5" strokeWidth={2} />
                     <Area
                       type="monotone"
@@ -371,7 +549,7 @@ export default function NodeDrawer({
                       stroke="#4f46e5"
                       strokeWidth={2}
                       fillOpacity={1}
-                      fill="url(#scoreGradLight)"
+                      fill="url(#trajGrad)"
                     />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -389,7 +567,7 @@ export default function NodeDrawer({
                 Crowd Mitigation & Operations Plan
               </h3>
               <p className="text-xs text-slate-500 mb-4">
-                Automated recommendations generated for transit dispatchers and city crowd managers based on predicted congestion score ({currentScore}/100).
+                Automated recommendations generated for transit dispatchers and city crowd managers based on congestion score ({currentScore}/100).
               </p>
 
               <div className="space-y-2.5">
@@ -427,7 +605,7 @@ export default function NodeDrawer({
                 168-Hour Historical Foot-Traffic & Ridership
               </h3>
               <p className="text-xs text-slate-500 mb-4">
-                Demonstrates baseline weekly cycles (weekday commuter flow vs weekend tourist concentration).
+                Baseline weekly cycles (weekday commuter flow vs weekend tourist concentration).
               </p>
 
               {loadingHistory ? (

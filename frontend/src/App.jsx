@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import Header from './components/Header';
 import GeospatialMap from './components/GeospatialMap';
 import ForecastSlider from './components/ForecastSlider';
@@ -7,14 +7,16 @@ import ModelAccuracyView from './components/ModelAccuracyView';
 import NodeMatrixView from './components/NodeMatrixView';
 import BenchmarksModal from './components/BenchmarksModal';
 import ChatAssistant from './components/ChatAssistant';
-import { fetchNodes, fetchForecast, fetchSummary, fetchBenchmarks } from './api';
+import { fetchNodes, fetchForecast, fetchSummary, fetchBenchmarks, fetchUnifiedTimeline } from './api';
 
 export default function App() {
   const [nodes, setNodes] = useState([]);
   const [nodeForecasts, setNodeForecasts] = useState({});
+  const [nodeTimelines, setNodeTimelines] = useState({});
+  const [cityTimeline, setCityTimeline] = useState({});
   const [summary, setSummary] = useState(null);
   const [benchmarks, setBenchmarks] = useState([]);
-  const [selectedHour, setSelectedHour] = useState(1);
+  const [selectedHour, setSelectedHour] = useState(0); // -24 (Past Hindcast) to 0 (Live Nowcast) to +48 (Forecast)
   const [selectedNodeId, setSelectedNodeId] = useState('MAA_CENTRAL_STATION');
   const [currentView, setCurrentView] = useState('map'); // 'map' | 'accuracy' | 'matrix'
   const [isBenchmarksOpen, setIsBenchmarksOpen] = useState(false);
@@ -22,22 +24,30 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  // Initial Data Ingestion
+  // Initial Data Ingestion (Parallel Unified Telemetry & Forecasts)
   useEffect(() => {
     async function loadData() {
       try {
         setLoading(true);
-        const [nodesData, summaryData, benchmarksData] = await Promise.all([
+        const [nodesData, summaryData, benchmarksData, unifiedData] = await Promise.all([
           fetchNodes(),
           fetchSummary().catch(() => null),
-          fetchBenchmarks().catch(() => [])
+          fetchBenchmarks().catch(() => []),
+          fetchUnifiedTimeline().catch(() => null)
         ]);
 
         setNodes(nodesData || []);
         setSummary(summaryData);
         setBenchmarks(benchmarksData || []);
 
-        // Load 48h forecasts for all nodes in parallel
+        if (unifiedData?.node_timelines) {
+          setNodeTimelines(unifiedData.node_timelines);
+        }
+        if (unifiedData?.city_timeline) {
+          setCityTimeline(unifiedData.city_timeline);
+        }
+
+        // Also fetch individual forecasts for redundancy
         const fcMap = {};
         if (nodesData && nodesData.length > 0) {
           await Promise.all(
@@ -65,16 +75,40 @@ export default function App() {
   }, []);
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) || null;
+  const selectedNodeTimelineList = (selectedNodeId && nodeTimelines[selectedNodeId]) || [];
   const selectedNodeForecastList = (selectedNodeId && nodeForecasts[selectedNodeId]) || [];
 
-  // Pick a sample forecast point for the weather capsule in the scrubber
-  const samplePoint =
-    selectedNodeForecastList.find((f) => f.horizon_hour === selectedHour) ||
-    Object.values(nodeForecasts)[0]?.find((f) => f.horizon_hour === selectedHour) ||
-    null;
+  // Pick sample temporal point for scrubber telemetry capsule
+  const samplePoint = useMemo(() => {
+    const fromSelected = selectedNodeTimelineList.find((p) => p.hour_offset === selectedHour);
+    if (fromSelected) return fromSelected;
 
-  // Compute dynamic city average congestion and peak bottleneck for selectedHour
-  const dynamicMetrics = React.useMemo(() => {
+    const firstTimeline = Object.values(nodeTimelines)[0];
+    const fromFirst = firstTimeline?.find((p) => p.hour_offset === selectedHour);
+    if (fromFirst) return fromFirst;
+
+    if (selectedHour > 0) {
+      return (
+        selectedNodeForecastList.find((f) => f.horizon_hour === selectedHour) ||
+        Object.values(nodeForecasts)[0]?.find((f) => f.horizon_hour === selectedHour) ||
+        null
+      );
+    }
+
+    return null;
+  }, [selectedNodeTimelineList, nodeTimelines, selectedNodeForecastList, nodeForecasts, selectedHour]);
+
+  // Dynamic metrics computed for the active temporal horizon
+  const dynamicMetrics = useMemo(() => {
+    // 1. Check pre-calculated city timeline
+    if (cityTimeline[selectedHour]) {
+      return {
+        avgScore: cityTimeline[selectedHour].avg_congestion,
+        bottleneck: cityTimeline[selectedHour].bottleneck
+      };
+    }
+
+    // 2. Compute dynamically across nodes
     if (!nodes || nodes.length === 0) {
       return {
         avgScore: summary?.city_average_congestion ?? 48,
@@ -88,9 +122,14 @@ export default function App() {
     let topNode = null;
 
     nodes.forEach((node) => {
+      const timelineList = nodeTimelines[node.id] || [];
       const fcList = nodeForecasts[node.id] || [];
-      const fcPoint = fcList.find((f) => f.horizon_hour === selectedHour) || fcList[0];
-      const score = fcPoint ? fcPoint.predicted_congestion : (node.current_status?.congestion_score ?? 50);
+      let pt = timelineList.find((p) => p.hour_offset === selectedHour);
+      if (!pt && selectedHour > 0) {
+        pt = fcList.find((f) => f.horizon_hour === selectedHour) || fcList[0];
+      }
+
+      const score = pt ? (pt.congestion_score ?? pt.predicted_congestion ?? 50) : (node.current_status?.congestion_score ?? 50);
       totalScore += score;
       count += 1;
 
@@ -100,21 +139,25 @@ export default function App() {
           node_id: node.id,
           node_name: node.name,
           congestion_score: score,
-          risk_level: fcPoint ? fcPoint.risk_level : (node.current_status?.risk_level ?? 'MODERATE')
+          risk_level: pt ? pt.risk_level : (node.current_status?.risk_level ?? 'MODERATE')
         };
       }
     });
 
-    const avgScore = count > 0 ? Math.round(totalScore / count) : 48;
+    const avgScore = count > 0 ? Math.round((totalScore / count) * 10) / 10 : 48;
     return {
       avgScore,
       bottleneck: topNode
     };
-  }, [nodes, nodeForecasts, selectedHour, summary]);
+  }, [cityTimeline, nodes, nodeTimelines, nodeForecasts, selectedHour, summary]);
 
   const handleSelectNodeAndNavigateToMap = (nodeId) => {
     setSelectedNodeId(nodeId);
     setCurrentView('map');
+  };
+
+  const handleResetToLive = () => {
+    setSelectedHour(0);
   };
 
   if (loading) {
@@ -125,7 +168,7 @@ export default function App() {
         </div>
         <div className="text-center">
           <p className="text-xs font-semibold uppercase tracking-wider text-indigo-600 mb-1">Urban Flow Predictor</p>
-          <p className="text-sm text-slate-500 font-normal">Loading 12 Chennai Hubs & CMRL Telemetry…</p>
+          <p className="text-sm text-slate-500 font-normal">Loading Unified Hindcasting, Live Telemetry & 48h Predictions…</p>
         </div>
       </div>
     );
@@ -159,6 +202,7 @@ export default function App() {
         avgScore={dynamicMetrics.avgScore}
         bottleneck={dynamicMetrics.bottleneck}
         selectedHour={selectedHour}
+        onResetToLive={handleResetToLive}
         currentView={currentView}
         onSelectView={setCurrentView}
         onOpenBenchmarks={() => setIsBenchmarksOpen(true)}
@@ -172,6 +216,7 @@ export default function App() {
           <main className="relative flex-1 w-full overflow-hidden flex">
             <GeospatialMap
               nodes={nodes}
+              nodeTimelines={nodeTimelines}
               nodeForecasts={nodeForecasts}
               selectedHour={selectedHour}
               selectedNodeId={selectedNodeId}
@@ -182,6 +227,7 @@ export default function App() {
             {selectedNode && (
               <NodeDrawer
                 node={selectedNode}
+                timelineList={selectedNodeTimelineList}
                 forecastList={selectedNodeForecastList}
                 selectedHour={selectedHour}
                 onClose={() => setSelectedNodeId(null)}
@@ -189,12 +235,13 @@ export default function App() {
             )}
           </main>
 
-          {/* Interactive 48-Hour Forecast Timeline Scrubber */}
+          {/* Continuous Tri-Temporal Scrubber (-24h Past -> 0h Live -> +48h Future) */}
           <ForecastSlider
             selectedHour={selectedHour}
             onChangeHour={setSelectedHour}
-            maxHours={48}
-            sampleForecastPoint={samplePoint}
+            minHour={-24}
+            maxHour={48}
+            samplePoint={samplePoint}
           />
         </div>
       )}
@@ -210,6 +257,7 @@ export default function App() {
       {currentView === 'matrix' && (
         <NodeMatrixView
           nodes={nodes}
+          nodeTimelines={nodeTimelines}
           nodeForecasts={nodeForecasts}
           selectedHour={selectedHour}
           onSelectNodeAndSwitchToMap={handleSelectNodeAndNavigateToMap}

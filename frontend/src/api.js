@@ -17,6 +17,13 @@ export async function fetchForecast(nodeId) {
   return data;
 }
 
+export async function fetchUnifiedTimeline() {
+  const res = await fetch(`${API_BASE}/api/timeline/unified`);
+  if (!res.ok) throw new Error(`Failed to fetch unified timeline: ${res.statusText}`);
+  const data = await res.json();
+  return data;
+}
+
 export async function fetchHistory(nodeId, limit = 168) {
   const res = await fetch(`${API_BASE}/api/nodes/${encodeURIComponent(nodeId)}/history?limit=${limit}`);
   if (!res.ok) throw new Error(`Failed to fetch history: ${res.statusText}`);
@@ -44,4 +51,3 @@ export async function fetchModelPerformance() {
   const data = await res.json();
   return data.performance;
 }
-
