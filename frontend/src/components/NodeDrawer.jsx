@@ -399,26 +399,37 @@ export default function NodeDrawer({
 
               <div className="grid grid-cols-2 gap-2.5 pt-1">
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Sensor Fusion Confidence</span>
-                  <div className="text-base font-bold text-emerald-600 font-mono">99.4%</div>
-                  <p className="text-[10px] text-slate-500">Kalman State Estimation</p>
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Corridor Flow Speed</span>
+                  <div className="text-base font-bold text-slate-900 font-mono">
+                    {currentPoint.avg_speed_kmh ?? 42} km/h
+                    <span className="text-[10px] font-normal text-slate-400 ml-1">/ {currentPoint.free_flow_speed_kmh ?? 50} limit</span>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    {currentScore < 35 ? 'Smooth / Free Flow' : currentScore < 60 ? 'Moderate Traffic Flow' : 'Heavy Rush Delay'}
+                  </p>
                 </div>
 
                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
-                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Sensor Telemetry Status</span>
-                  <div className="text-base font-bold text-slate-900 font-mono">100% Online</div>
-                  <p className="text-[10px] text-slate-500">Turnstiles, GPS & AFC</p>
+                  <span className="text-[10px] text-slate-400 uppercase font-mono block">Live Delay Factor</span>
+                  <div className="text-base font-bold text-emerald-600 font-mono">
+                    {currentPoint.delay_factor ? `${currentPoint.delay_factor}×` : '1.05×'}
+                  </div>
+                  <p className="text-[10px] text-slate-500">vs Normal Free-Flow Time</p>
                 </div>
               </div>
 
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-600">
                   <span>Current Foot Traffic Rate:</span>
-                  <strong className="text-slate-900 font-mono font-semibold">{(currentPoint.foot_traffic ?? 12000).toLocaleString()} visitors/h</strong>
+                  <strong className="text-slate-900 font-mono font-semibold">{(currentPoint.foot_traffic ?? 4500).toLocaleString()} visitors/h</strong>
                 </div>
                 <div className="flex justify-between text-slate-600">
-                  <span>CMRL / Suburban Headway:</span>
-                  <strong className="text-slate-900 font-mono font-semibold">Every 4.5 minutes</strong>
+                  <span>CMRL / Suburban Frequency:</span>
+                  <strong className="text-slate-900 font-mono font-semibold">{currentPoint.scheduled_trips ?? 18} trips/h</strong>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Real-Time Weather:</span>
+                  <strong className="text-slate-900 font-mono font-semibold">{currentPoint.temp_c ?? 35}&deg;C &bull; {currentPoint.weather_condition ?? 'Partly Cloudy'}</strong>
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Nominal Capacity Baseline:</span>

@@ -192,19 +192,25 @@ export default function GeospatialMap({
           </div>
         `;
       } else if (isNow) {
+        const speed = point?.avg_speed_kmh ?? 42;
+        const freeSpeed = point?.free_flow_speed_kmh ?? 50;
+        const speedText = score < 35 ? 'Smooth / Free Flow' : score < 60 ? 'Moderate Flow' : 'Heavy Rush';
         tooltipDetailsHtml = `
           <div style="background:#ecfdf5;padding:5px 8px;border-radius:6px;border:1px solid #a7f3d0;margin-top:4px;font-size:10px;">
-            <div style="color:#065f46;font-weight:700;display:flex;align-items:center;gap:4px;">
-              <span style="width:6px;height:6px;border-radius:50%;background:#059669;"></span>
-              LIVE SENSOR TELEMETRY
+            <div style="color:#065f46;font-weight:700;display:flex;align-items:center;justify-content:space-between;">
+              <span style="display:flex;align-items:center;gap:4px;">
+                <span style="width:6px;height:6px;border-radius:50%;background:#059669;"></span>
+                LIVE TRAFFIC TELEMETRY
+              </span>
+              <span style="font-weight:700;color:#047857;">${speedText}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;color:#047857;margin-top:3px;">
+              <span>Corridor Speed:</span>
+              <strong>${speed} km/h (Limit: ${freeSpeed})</strong>
             </div>
             <div style="display:flex;justify-content:space-between;color:#047857;margin-top:2px;">
-              <span>Kalman Filter State:</span>
-              <strong>99.4% Confidence</strong>
-            </div>
-            <div style="display:flex;justify-content:space-between;color:#047857;margin-top:2px;">
-              <span>Scheduled Transit:</span>
-              <strong>${point?.scheduled_trips ?? 18} trips/h</strong>
+              <span>Real-Time Weather:</span>
+              <strong>${point?.temp_c ?? 35}&deg;C &bull; ${point?.weather_condition ?? 'Partly Cloudy'}</strong>
             </div>
           </div>
         `;
